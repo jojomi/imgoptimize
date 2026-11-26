@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -8,6 +9,7 @@ import (
 	_ "image/png"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -169,17 +171,10 @@ func optimizeOne(origInput string) error {
 	}
 
 	// read original image dimensions to resolve percent values
-	f, err := os.Open(absInput)
-	if err != nil {
-		return fmt.Errorf("failed to open input file: %w", err)
-	}
-	cfg, _, err := image.DecodeConfig(f)
-	f.Close()
+	origW, origH, err := readImageDimensions(absInput)
 	if err != nil {
 		return fmt.Errorf("failed to read image dimensions: %w", err)
 	}
-	origW := cfg.Width
-	origH := cfg.Height
 	if origW <= 0 || origH <= 0 {
 		return fmt.Errorf("invalid image dimensions")
 	}
@@ -421,6 +416,34 @@ func resolveOutputPath(inputFile, outputPath string, inplace bool) (string, erro
 		return "", fmt.Errorf("failed to get absolute output path: %w", err)
 	}
 	return absOut, nil
+}
+
+// readImageDimensions falls back to ImageMagick for formats Go cannot decode (e.g. WebP, AVIF).
+func readImageDimensions(path string) (int, int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to open input file: %w", err)
+	}
+	cfg, _, decodeErr := image.DecodeConfig(f)
+	f.Close()
+	if decodeErr == nil {
+		return cfg.Width, cfg.Height, nil
+	}
+
+	identifyArgs := []string{"identify", "-format", "%w %h", path + "[0]"}
+	out, err := exec.Command("magick", identifyArgs...).Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		out, err = exec.Command(identifyArgs[0], identifyArgs[1:]...).Output()
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("%w (imagemagick fallback failed: %v)", decodeErr, err)
+	}
+
+	var w, h int
+	if _, err := fmt.Sscanf(string(out), "%d %d", &w, &h); err != nil {
+		return 0, 0, fmt.Errorf("unexpected identify output %q: %w", out, err)
+	}
+	return w, h, nil
 }
 
 func isFormatOnly(output string) bool {
