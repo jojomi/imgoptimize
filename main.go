@@ -235,12 +235,17 @@ func optimizeOne(origInput string) error {
 		}
 	}
 
-	// If both dimensions are set, ensure the scaling factors are identical (no distortion).
-	// scaling = target / original
+	// If both dimensions are set, ensure the aspect ratio is kept (no distortion).
+	// Pixel values may deviate by 1px because each side is rounded independently.
 	if wSet && hSet {
-		scaleW := float64(wPx) / float64(origW)
-		scaleH := float64(hPx) / float64(origH)
-		if math.Abs(scaleW-scaleH) > 1e-9 {
+		var keepsAspect bool
+		if wIsPct && hIsPct {
+			keepsAspect = math.Abs(wPctVal-hPctVal) <= 1e-9
+		} else {
+			expectedH := float64(origH) * float64(wPx) / float64(origW)
+			keepsAspect = math.Abs(expectedH-float64(hPx)) <= 1
+		}
+		if !keepsAspect {
 			return fmt.Errorf("--width and --height would change aspect ratio; set only one dimension or provide matching percent values")
 		}
 	}
