@@ -42,22 +42,23 @@ var (
 )
 
 var rootCmd = &cobra.Command{
-	Use:   "imgoptimize [input-file]",
+	Use:   "imgoptimize [input-file|dir]...",
 	Short: "Optimize image files (no scaling)",
 	Long: `imgoptimize optimizes image files using pngquant/oxipng/zopflipng/jpegoptim/gifsicle.
 Metadata (EXIF, GPS, XMP, ICC) is always stripped; images with a color profile are converted to sRGB first.
+Accepts multiple files (e.g. shell globs like *.png) and directories (non-recursive; *_optimized.* files are skipped).
 Optionally resize with --width and/or --height (maintains aspect ratio if only one is set).
 Use the scale-down-to-filesize subcommand if you want to resize to a target file size.`,
-	Args:    cobra.ExactArgs(1),
+	Args:    cobra.MinimumNArgs(1),
 	RunE:    runJustOptimize,
 	Version: version,
 }
 
 var scaleDownToFilesizeCmd = &cobra.Command{
-	Use:   "scale-down-to-filesize [target-size] [input-file]",
+	Use:   "scale-down-to-filesize [target-size] [input-file|dir]...",
 	Short: "Scale down image to target file size",
 	Long:  `Scale down an image file to reach a target file size using binary search for optimal quality.`,
-	Args:  cobra.ExactArgs(2),
+	Args:  cobra.MinimumNArgs(2),
 	RunE:  runOptimizeWithTarget,
 }
 
@@ -78,9 +79,84 @@ func init() {
 	rootCmd.AddCommand(scaleDownToFilesizeCmd)
 }
 
-// Root command: optimize with optional resizing
+// Root command: optimize one or more files/directories with optional resizing
 func runJustOptimize(cmd *cobra.Command, args []string) error {
-	origInput := args[0]
+	files, err := expandInputs(args)
+	if err != nil {
+		return err
+	}
+	if err := checkMultiOutput(len(files)); err != nil {
+		return err
+	}
+	return forEachFile(files, optimizeOne)
+}
+
+// checkMultiOutput rejects --output values that would make several files collide.
+func checkMultiOutput(n int) error {
+	if n <= 1 || outputPath == "" || inplace || isFormatOnly(outputPath) {
+		return nil
+	}
+	return fmt.Errorf("--output must be a format (e.g. png) when optimizing multiple files")
+}
+
+// forEachFile runs fn per file, reports failures and keeps going.
+func forEachFile(files []string, fn func(string) error) error {
+	failed := 0
+	for _, f := range files {
+		if err := fn(f); err != nil {
+			failed++
+			fmt.Fprintf(os.Stderr, "✗ %s: %v\n", f, err)
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d files failed", failed, len(files))
+	}
+	return nil
+}
+
+var imageExts = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".gif": true}
+
+// expandInputs turns files and directories into a flat file list.
+func expandInputs(args []string) ([]string, error) {
+	var files []string
+	for _, a := range args {
+		abs, err := filepath.Abs(a)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve input path: %w", err)
+		}
+		st, err := os.Stat(abs)
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("input file does not exist: %s", abs)
+		} else if err != nil {
+			return nil, fmt.Errorf("error checking input file: %w", err)
+		}
+		if !st.IsDir() {
+			files = append(files, abs)
+			continue
+		}
+		entries, err := os.ReadDir(abs)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read directory: %w", err)
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			ext := filepath.Ext(name)
+			if !imageExts[strings.ToLower(ext)] || strings.HasSuffix(strings.TrimSuffix(name, ext), "_optimized") {
+				continue
+			}
+			files = append(files, filepath.Join(abs, name))
+		}
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no image files found")
+	}
+	return files, nil
+}
+
+func optimizeOne(origInput string) error {
 	absInput, err := filepath.Abs(origInput)
 	if err != nil {
 		return fmt.Errorf("failed to resolve input path: %w", err)
@@ -244,24 +320,22 @@ func runJustOptimize(cmd *cobra.Command, args []string) error {
 // Subcommand: optimize with resizing to target size
 func runOptimizeWithTarget(cmd *cobra.Command, args []string) error {
 	targetSizeStr := args[0]
-	origInput := args[1]
-	absInput, err := filepath.Abs(origInput)
-	if err != nil {
-		return fmt.Errorf("failed to resolve input path: %w", err)
-	}
-
-	if _, err := os.Stat(absInput); os.IsNotExist(err) {
-		return fmt.Errorf("input file does not exist: %s", absInput)
-	} else if err != nil {
-		return fmt.Errorf("error checking input file: %w", err)
-	}
-
-	output, err := resolveOutputPath(absInput, outputPath, inplace)
+	targetBytes, err := optimizer.ParseSize(targetSizeStr)
 	if err != nil {
 		return err
 	}
+	files, err := expandInputs(args[1:])
+	if err != nil {
+		return err
+	}
+	if err := checkMultiOutput(len(files)); err != nil {
+		return err
+	}
+	return forEachFile(files, func(f string) error { return optimizeToTarget(f, targetBytes) })
+}
 
-	targetBytes, err := optimizer.ParseSize(targetSizeStr)
+func optimizeToTarget(absInput string, targetBytes int64) error {
+	output, err := resolveOutputPath(absInput, outputPath, inplace)
 	if err != nil {
 		return err
 	}

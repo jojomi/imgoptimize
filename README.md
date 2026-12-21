@@ -65,6 +65,19 @@ imgoptimize scale-down-to-filesize 200k photo.jpg
 
 Creates `photo_optimized.jpg` under 200 KB.
 
+### Multiple files and directories
+
+```
+imgoptimize --width 800 photos/
+imgoptimize --width 50% file*.png
+```
+
+- Directories are read non-recursively (jpg, png, gif).
+- `*_optimized.*` files in directories are skipped.
+- With several files, `--output` must be a format (e.g. `png`).
+- `scale-down-to-filesize 200k photos/` works the same way.
+- Failed files are reported; the rest still run.
+
 ### Convert formats
 
 ```
